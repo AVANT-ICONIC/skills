@@ -142,11 +142,99 @@ def test_pipeline():
 def main():
     test_units()
     test_pipeline()
+    test_known_shift_mapping()
+    test_ui_difference_flagged()
     if FAILURES:
         print(f"\n{len(FAILURES)} FAILURES: {FAILURES}")
         return 1
     print("\nall tests passed")
     return 0
+
+
+def make_ui_clip(path: Path, ui_on: bool):
+    """8s scene: slow pan; a green 'control bar' present or absent (UI on/off)."""
+    bar = ("drawbox=x=0:y=300:w=640:h=60:c=green:t=fill[bg];"
+           if ui_on else "copy[bg];")
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", "color=c=0x404040:s=640x360:r=30:d=8",
+        "-f", "lavfi", "-i", "color=c=white:s=60x60:r=30:d=8",
+        "-filter_complex",
+        f"[0:v]{bar}"
+        "[bg][1:v]overlay=x='-60+100*t':y=150[out]",
+        "-map", "[out]", "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+        "-pix_fmt", "yuv420p", str(path),
+    ]
+    subprocess.run(cmd, check=True)
+
+
+def _args(**kw):
+    class A:
+        analyze_fps = 0.0
+        max_analyzed = 6000
+        max_frames = 120
+        frame_width = 0
+        sheet_cols = 4
+        sheet_rows = 3
+        sheet_thumb_width = 384
+    for k, v in kw.items():
+        setattr(A, k, v)
+    return A()
+
+
+def test_known_shift_mapping():
+    """Known 2s trim self-compare: accepted pairs must map to the same
+    source moment within frame tolerance, with real coverage."""
+    print("known-shift mapping regression")
+    if not shutil.which("ffmpeg"):
+        print("  skip: no ffmpeg")
+        return
+    tmp = Path(tempfile.mkdtemp(prefix="vr-shift-"))
+    clip = tmp / "synth.mp4"
+    make_clip(clip)
+    work = tmp / "w"
+    work.mkdir()
+    a = vr.review_one(clip, work / "a", _args(), trim_offset=0.0)
+    trimmed = vr.trim_video(clip, 2.0, None, work / "cand_trim.mp4")
+    b = vr.review_one(trimmed, work / "b", _args(), trim_offset=2.0)
+    cmp = vr.compare_reviews(a, b, work, mode="auto", anchors=[])
+    accepted = [p for p in cmp["pairs"] if p.get("a_seg") and p.get("b_seg")]
+    check("accepted pairs exist", len(accepted) >= 2,
+          f"accepted={len(accepted)} rejected={cmp.get('rejected')}")
+    errs = [p["map_err"] for p in accepted if p.get("map_err") is not None]
+    check("mapping error reported", len(errs) == len(accepted),
+          str([(p.get('a_t_src'), p.get('b_t_src')) for p in accepted]))
+    tol = 2.0 / 30 + 0.35  # ~1 frame at 30fps plus re-encode slack
+    check("mapping error within tolerance",
+          errs and max(errs) <= tol, f"max={max(errs) if errs else '-'} tol={tol}")
+    check("no accepted pair pairs different moments",
+          all(p.get("map_err", 99) <= tol for p in accepted),
+          str([p.get("map_err") for p in accepted]))
+
+
+def test_ui_difference_flagged():
+    """Same scene, UI bar removed: pair still scene-similar but must carry
+    the content-difference note, never a clean equivalence claim."""
+    print("ui on/off content-difference regression")
+    if not shutil.which("ffmpeg"):
+        print("  skip: no ffmpeg")
+        return
+    tmp = Path(tempfile.mkdtemp(prefix="vr-ui-"))
+    on, off = tmp / "on.mp4", tmp / "off.mp4"
+    make_ui_clip(on, True)
+    make_ui_clip(off, False)
+    work = tmp / "w"
+    work.mkdir()
+    a = vr.review_one(on, work / "a", _args())
+    b = vr.review_one(off, work / "b", _args())
+    cmp = vr.compare_reviews(a, b, work, mode="auto", anchors=[])
+    accepted = [p for p in cmp["pairs"] if p.get("a_seg") and p.get("b_seg")]
+    flagged = [p for p in accepted if p.get("content_note")]
+    check("pair accepted at scene level", len(accepted) >= 1,
+          f"accepted={len(accepted)} rejected={cmp.get('rejected')}")
+    check("UI difference flagged as content note",
+          len(flagged) >= 1,
+          str([(p.get('similarity'), p.get('content_note')) for p in accepted]))
 
 
 if __name__ == "__main__":

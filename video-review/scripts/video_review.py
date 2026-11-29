@@ -796,26 +796,60 @@ def _frames_in_seg(review: dict, seg: dict) -> list[dict]:
             if seg["t0"] - 1e-6 <= f["t"] <= seg["t1"] + 1e-6]
 
 
+def _src_span(review: dict, seg: dict) -> tuple[float, float]:
+    off = review["meta"].get("trim_offset", 0.0)
+    return seg["t0"] + off, seg["t1"] + off
+
+
+def _nearest_frame(review: dict, src_t: float) -> dict | None:
+    """Analyzed frame nearest a SOURCE timestamp (trim offset applied)."""
+    off = review["meta"].get("trim_offset", 0.0)
+    local = src_t - off
+    return min(review["frames"], key=lambda f: abs(f["t"] - local),
+               default=None)
+
+
 def verify_pair(ra: dict, rb: dict, sa: dict, sb: dict,
                 samples: int = 6) -> tuple[bool, float, float]:
     """Temporal-consistency check for an aligned segment pair.
 
-    Samples up to `samples` relative positions across both segments and
-    compares the nearest analyzed frames on each side. A real same-action
-    pair stays similar across the whole segment; an accidental one-frame
-    resemblance does not. Returns (accepted, median_sim, consistent_frac).
+    When either side was trimmed, source time is alignment authority: the
+    pair is sampled across the SOURCE-TIME OVERLAP of the two segments,
+    comparing frames at the same source moment on both sides; no overlap
+    means rejection. Without trim information, each segment is sampled
+    across its own span (content evidence only). Returns
+    (accepted, median_sim, consistent_frac).
     """
+    off_a = ra["meta"].get("trim_offset", 0.0)
+    off_b = rb["meta"].get("trim_offset", 0.0)
+    strict = bool(off_a or off_b)
     fa, fb = _frames_in_seg(ra, sa), _frames_in_seg(rb, sb)
     if not fa or not fb:
         return False, 0.0, 0.0
     sims = []
-    for i in range(samples):
-        rel = (i + 0.5) / samples
-        ta = sa["t0"] + rel * (sa["t1"] - sa["t0"])
-        tb = sb["t0"] + rel * (sb["t1"] - sb["t0"])
-        ka = min(fa, key=lambda f: abs(f["t"] - ta))
-        kb = min(fb, key=lambda f: abs(f["t"] - tb))
-        sims.append(1 - hamming(ka["hash"], kb["hash"]) / 256)
+    if strict:
+        a0, a1 = _src_span(ra, sa)
+        b0, b1 = _src_span(rb, sb)
+        ov0, ov1 = max(a0, b0), min(a1, b1)
+        if ov1 - ov0 < 0.1:
+            return False, 0.0, 0.0
+        for i in range(samples):
+            src = ov0 + (i + 0.5) / samples * (ov1 - ov0)
+            ka = _nearest_frame(ra, src)
+            kb = _nearest_frame(rb, src)
+            if ka is None or kb is None:
+                continue
+            sims.append(1 - hamming(ka["hash"], kb["hash"]) / 256)
+    else:
+        for i in range(samples):
+            rel = (i + 0.5) / samples
+            ta = sa["t0"] + rel * (sa["t1"] - sa["t0"])
+            tb = sb["t0"] + rel * (sb["t1"] - sb["t0"])
+            ka = min(fa, key=lambda f: abs(f["t"] - ta))
+            kb = min(fb, key=lambda f: abs(f["t"] - tb))
+            sims.append(1 - hamming(ka["hash"], kb["hash"]) / 256)
+    if not sims:
+        return False, 0.0, 0.0
     sims.sort()
     med = sims[len(sims) // 2]
     frac = sum(1 for x in sims if x >= 0.72) / len(sims)
@@ -858,17 +892,28 @@ def align_segments(a: dict, b: dict, mode: str,
             sim = 1 - hamming(ha[sa["id"]], hb[sb["id"]]) / 256
             sims.append((sim, sa, sb))
     rejected = []
+    sim_lookup = {(x["id"], y["id"]): v for v, x, y in sims}
     for sim, sa, sb in sorted(sims, key=lambda x: -x[0]):
         if sim < 0.55:
             break
         if sa["id"] in used_a or sb["id"] in used_b:
             continue
+        # ambiguity rejection: a near-tied alternative means the content
+        # evidence cannot resolve this pairing - require anchors instead
+        ambiguous = any(
+            v >= sim - 0.05
+            for (x, y), v in sim_lookup.items()
+            if (x == sa["id"] or y == sb["id"])
+            and (x, y) != (sa["id"], sb["id"])
+            and x not in used_a and y not in used_b)
         ok, med, frac = verify_pair(a, b, sa, sb)
-        if not ok:
+        if ambiguous or not ok:
             rejected.append({"a_seg": sa["id"], "b_seg": sb["id"],
                              "rep_similarity": round(sim, 3),
                              "median_similarity": med,
-                             "consistent_fraction": frac})
+                             "consistent_fraction": frac,
+                             "reason": "ambiguous" if ambiguous and ok
+                                       else "inconsistent"})
             continue
         chosen.append((sa, sb, sim))
         used_a.add(sa["id"])
@@ -897,12 +942,40 @@ def compare_reviews(a: dict, b: dict, work: Path, mode: str = "auto",
     for i, (sa, sb, _forced_sim) in enumerate(aligned):
         pair = {"pair": i + 1}
 
+        # Representative moment: source-time overlap midpoint when either
+        # side was trimmed (same source moment on both sides), else each
+        # segment's own midpoint.
+        src_mid = None
+        if sa and sb and (a["meta"].get("trim_offset") or
+                          b["meta"].get("trim_offset")):
+            a0, a1 = _src_span(a, sa)
+            b0, b1 = _src_span(b, sb)
+            ov0, ov1 = max(a0, b0), min(a1, b1)
+            if ov1 > ov0:
+                src_mid = (ov0 + ov1) / 2
+
         def rep(review, seg, prefix):
             if not seg:
                 return
-            k = seg_rep_frame(review, seg)
             off = review["meta"].get("trim_offset", 0.0)
-            if k:
+            if src_mid is not None:
+                # Extract the exact shared source moment so both sides of the
+                # sheet show the same instant, not each side's nearest kept
+                # frame (dedup sparsity would otherwise shift the display).
+                local = src_mid - off
+                repdir = work / "compare" / "reps"
+                repdir.mkdir(parents=True, exist_ok=True)
+                rp = repdir / f"pair{i + 1}_{prefix}_{local:.3f}s.jpg"
+                if extract_frame(Path(review["video"]), local, rp):
+                    pair[prefix + "_path"] = str(rp.resolve())
+                    pair[prefix + "_t"] = round(local, 3)
+                    pair[prefix + "_t_src"] = round(local + off, 3)
+                    k = None
+                else:
+                    k = seg_rep_frame(review, seg)
+            else:
+                k = seg_rep_frame(review, seg)
+            if src_mid is None and k:
                 pair[prefix + "_path"] = k.get("path")
                 pair[prefix + "_t"] = k["t"]
                 pair[prefix + "_t_src"] = round(k["t"] + off, 3)
@@ -912,6 +985,9 @@ def compare_reviews(a: dict, b: dict, work: Path, mode: str = "auto",
 
         rep(a, sa, "a")
         rep(b, sb, "b")
+        if sa and sb and pair.get("a_t_src") is not None \
+                and pair.get("b_t_src") is not None:
+            pair["map_err"] = round(abs(pair["a_t_src"] - pair["b_t_src"]), 3)
         if sa and sb:
             ha, hb2 = seg_rep_hash(a, sa), seg_rep_hash(b, sb)
             if ha is not None and hb2 is not None:
@@ -919,6 +995,10 @@ def compare_reviews(a: dict, b: dict, work: Path, mode: str = "auto",
             else:
                 pair["similarity"] = None
             pair["dur_delta"] = round(sb["duration"] - sa["duration"], 3)
+            if pair["similarity"] is not None and pair["similarity"] < 0.9:
+                pair["content_note"] = ("sustained segment similarity <90% - "
+                                        "inspect sheet; scene-level match is "
+                                        "not frame equivalence")
         pairs.append(pair)
 
     sheets = vr_render.build_compare_sheets(pairs, work / "compare")
@@ -938,8 +1018,8 @@ def compare_reviews(a: dict, b: dict, work: Path, mode: str = "auto",
         "equivalence; a same-scene pair can still contain regressions, which "
         "is what the sheets are for. `t src` columns map each representative "
         "frame back to original source seconds when a side was trimmed.", "",
-        "| pair | ref seg | cand seg | ref class | cand class | similarity | ref t src | cand t src | dur diff |",
-        "|------|---------|----------|-----------|------------|------------|-----------|------------|----------|",
+        "| pair | ref seg | cand seg | similarity | ref t src | cand t src | map err | dur diff | note |",
+        "|------|---------|----------|------------|-----------|------------|---------|----------|------|",
     ]
     if rejected:
         lines += ["", "### Rejected candidate pairs (failed temporal-consistency check)",
@@ -947,22 +1027,36 @@ def compare_reviews(a: dict, b: dict, work: Path, mode: str = "auto",
                   "These had a similar-looking representative frame but did not stay "
                   "similar across the segment, so they are NOT treated as the same action.",
                   "",
-                  "| ref seg | cand seg | rep similarity | median similarity | consistent fraction |",
-                  "|---------|----------|----------------|-------------------|---------------------|"]
+                  "| ref seg | cand seg | rep similarity | median similarity | consistent fraction | reason |",
+                  "|---------|----------|----------------|-------------------|---------------------|--------|"]
         for r in rejected:
             lines.append(f"| {r['a_seg']} | {r['b_seg']} | "
                          f"{r['rep_similarity']*100:.0f}% | "
                          f"{r['median_similarity']*100:.0f}% | "
-                         f"{r['consistent_fraction']*100:.0f}% |")
+                         f"{r['consistent_fraction']*100:.0f}% | "
+                         f"{r.get('reason', 'inconsistent')} |")
         lines.append("")
     for p in pairs:
         sim = f"{p['similarity'] * 100:.0f}%" if p.get("similarity") is not None else "-"
         ats = f"{p['a_t_src']:.2f}" if p.get("a_t_src") is not None else "-"
         bts = f"{p['b_t_src']:.2f}" if p.get("b_t_src") is not None else "-"
+        me = f"{p['map_err']:.2f}s" if p.get("map_err") is not None else "-"
+        note = p.get("content_note", "")
         lines.append(
             f"| {p['pair']} | {p.get('a_seg', '-')} | {p.get('b_seg', '-')} | "
-            f"{p.get('a_class', '-')} | {p.get('b_class', '-')} | {sim} | "
-            f"{ats} | {bts} | {p.get('dur_delta', 0):+.2f}s |")
+            f"{sim} | {ats} | {bts} | {me} | "
+            f"{p.get('dur_delta', 0):+.2f}s | {note} |")
+    accepted = [p for p in pairs if p.get("a_seg") and p.get("b_seg")]
+    if accepted:
+        errs = [p["map_err"] for p in accepted if p.get("map_err") is not None]
+        lines.append("")
+        lines.append(
+            f"Accepted {len(accepted)} of "
+            f"{max(len(a['segments']), len(b['segments']))} possible pairs.")
+        if errs:
+            lines.append(
+                f"Source-time mapping error: max {max(errs):.3f}s, "
+                f"median {sorted(errs)[len(errs)//2]:.3f}s.")
     for s in sheets:
         lines.append(f"- sheet: {s['path']}")
     md.write_text("\n".join(lines) + "\n", encoding="utf-8")
