@@ -34,9 +34,9 @@ Outputs in the run directory:
 - `crops/` - zoomed crops for region alerts.
 - `paths/` - motion-centroid overlays for moving segments. A wandering path with no net drift is typical for camera moves; a clean line indicates actual object travel.
 - `review.md` / `review.json` - coverage report: frames analyzed vs kept, segment table with classes and durations, dropped duplicates with their covered ranges, alerts, honest limits.
-- With `--compare`: `compare/compare_NN.jpg` side-by-side sheets plus `compare.md`, aligned by segment order (action 1 with action 1). The similarity score is a global perceptual hash of representative frames - a coarse appearance check, never proof of equivalence. If one video has intro content the other lacks, segment order shifts; re-align by inspecting the sheets, or trim intros first.
+- With `--compare`: `compare/compare_NN.jpg` side-by-side sheets plus `compare.md`, segments are aligned by content (`--align auto`, default) or legacy index order (`--align order`). Force known action pairs with `--anchors a1:b1,a2:b2` (segment IDs) and exclude intros with `--ref-start/--ref-end/--cand-start/--cand-end`. Unmatched segments appear with a dash. The similarity score is a global perceptual hash of representative frames between aligned actions - a coarse appearance check, never proof of equivalence or fidelity. Verify alignment on the sheets before trusting any pairing.
 
-Key flags: `--analyze-fps` (0 = every native frame), `--max-analyzed` (safety cap, throttles honestly), `--max-frames` (kept-frame budget, default 120), `--sheet-cols/--sheet-rows` (sheet density), `--frame-width` (0 = original resolution).
+Key flags: `--analyze-fps` (0 = every native frame), `--max-analyzed` (safety cap; 0 = exhaustive, every frame; throttling is reported honestly), `--max-frames` (kept-frame budget, default 120), `--sheet-cols/--sheet-rows` (sheet density), `--frame-width` (0 = original resolution).
 
 ## Reading the evidence
 
