@@ -772,6 +772,37 @@ def seg_rep_hash(review: dict, seg: dict) -> int | None:
     return f["hash"] if f else None
 
 
+def _frames_in_seg(review: dict, seg: dict) -> list[dict]:
+    return [f for f in review.get("frames", [])
+            if seg["t0"] - 1e-6 <= f["t"] <= seg["t1"] + 1e-6]
+
+
+def verify_pair(ra: dict, rb: dict, sa: dict, sb: dict,
+                samples: int = 6) -> tuple[bool, float, float]:
+    """Temporal-consistency check for an aligned segment pair.
+
+    Samples up to `samples` relative positions across both segments and
+    compares the nearest analyzed frames on each side. A real same-action
+    pair stays similar across the whole segment; an accidental one-frame
+    resemblance does not. Returns (accepted, median_sim, consistent_frac).
+    """
+    fa, fb = _frames_in_seg(ra, sa), _frames_in_seg(rb, sb)
+    if not fa or not fb:
+        return False, 0.0, 0.0
+    sims = []
+    for i in range(samples):
+        rel = (i + 0.5) / samples
+        ta = sa["t0"] + rel * (sa["t1"] - sa["t0"])
+        tb = sb["t0"] + rel * (sb["t1"] - sb["t0"])
+        ka = min(fa, key=lambda f: abs(f["t"] - ta))
+        kb = min(fb, key=lambda f: abs(f["t"] - tb))
+        sims.append(1 - hamming(ka["hash"], kb["hash"]) / 256)
+    sims.sort()
+    med = sims[len(sims) // 2]
+    frac = sum(1 for x in sims if x >= 0.72) / len(sims)
+    return med >= 0.80 and frac >= 0.6, round(med, 3), round(frac, 2)
+
+
 def align_segments(a: dict, b: dict, mode: str,
                    anchors: list[tuple[int, int]]) -> list[tuple]:
     """Pair segments across videos. Returns list of (seg_a|None, seg_b|None).
@@ -807,10 +838,18 @@ def align_segments(a: dict, b: dict, mode: str,
                 continue
             sim = 1 - hamming(ha[sa["id"]], hb[sb["id"]]) / 256
             sims.append((sim, sa, sb))
+    rejected = []
     for sim, sa, sb in sorted(sims, key=lambda x: -x[0]):
         if sim < 0.55:
             break
         if sa["id"] in used_a or sb["id"] in used_b:
+            continue
+        ok, med, frac = verify_pair(a, b, sa, sb)
+        if not ok:
+            rejected.append({"a_seg": sa["id"], "b_seg": sb["id"],
+                             "rep_similarity": round(sim, 3),
+                             "median_similarity": med,
+                             "consistent_fraction": frac})
             continue
         chosen.append((sa, sb, sim))
         used_a.add(sa["id"])
@@ -818,6 +857,7 @@ def align_segments(a: dict, b: dict, mode: str,
     # normalize anchor tuples to 3 fields
     norm = [(sa, sb, None) if len(t) == 2 else t for t in chosen]
     pairs = sorted(norm, key=lambda t: t[0]["id"])
+    align_segments.last_rejected = rejected
     for sa in seg_a:
         if sa["id"] not in used_a:
             pairs.append((sa, None, None))
@@ -831,7 +871,9 @@ def compare_reviews(a: dict, b: dict, work: Path, mode: str = "auto",
                     anchors: list[tuple[int, int]] | None = None) -> dict:
     """Align reference (a) and candidate (b) by content or given anchors."""
     import vr_render
+    align_segments.last_rejected = []
     aligned = align_segments(a, b, mode, anchors or [])
+    rejected = getattr(align_segments, "last_rejected", [])
     pairs = []
     for i, (sa, sb, _forced_sim) in enumerate(aligned):
         pair = {"pair": i + 1}
@@ -866,7 +908,7 @@ def compare_reviews(a: dict, b: dict, work: Path, mode: str = "auto",
         f"- Reference: {a['video']} ({len(a['segments'])} segments)",
         f"- Candidate: {b['video']} ({len(b['segments'])} segments)",
         f"- Alignment: {mode}"
-        + (" (forced anchors honored)" if anchors else "")
+        + (" (forced anchors honored, NOT verified)" if anchors else "")
         + ". Unmatched segments are listed with a dash. "
         "Similarity is a global perceptual hash of representative frames: a "
         "coarse appearance check between aligned actions, never proof of "
@@ -874,6 +916,20 @@ def compare_reviews(a: dict, b: dict, work: Path, mode: str = "auto",
         "| pair | ref seg | cand seg | ref class | cand class | similarity | dur diff |",
         "|------|---------|----------|-----------|------------|------------|----------|",
     ]
+    if rejected:
+        lines += ["", "### Rejected candidate pairs (failed temporal-consistency check)",
+                  "",
+                  "These had a similar-looking representative frame but did not stay "
+                  "similar across the segment, so they are NOT treated as the same action.",
+                  "",
+                  "| ref seg | cand seg | rep similarity | median similarity | consistent fraction |",
+                  "|---------|----------|----------------|-------------------|---------------------|"]
+        for r in rejected:
+            lines.append(f"| {r['a_seg']} | {r['b_seg']} | "
+                         f"{r['rep_similarity']*100:.0f}% | "
+                         f"{r['median_similarity']*100:.0f}% | "
+                         f"{r['consistent_fraction']*100:.0f}% |")
+        lines.append("")
     for p in pairs:
         sim = f"{p['similarity'] * 100:.0f}%" if p.get("similarity") is not None else "-"
         lines.append(
@@ -883,7 +939,8 @@ def compare_reviews(a: dict, b: dict, work: Path, mode: str = "auto",
     for s in sheets:
         lines.append(f"- sheet: {s['path']}")
     md.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return {"pairs": pairs, "sheets": sheets, "compare_md": str(md)}
+    return {"pairs": pairs, "sheets": sheets, "compare_md": str(md),
+            "rejected": rejected}
 
 
 def main() -> int:
