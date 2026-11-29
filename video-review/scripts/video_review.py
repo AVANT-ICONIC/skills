@@ -712,7 +712,8 @@ def trim_video(video: Path, start: float | None, end: float | None, out: Path) -
 
 # --- orchestration ----------------------------------------------------------
 
-def review_one(video: Path, work: Path, args, label: str = "") -> dict:
+def review_one(video: Path, work: Path, args, label: str = "",
+               trim_offset: float = 0.0) -> dict:
     """Full single-video review. Returns the review data dict."""
     import vr_render
     work.mkdir(parents=True, exist_ok=True)
@@ -753,6 +754,8 @@ def review_one(video: Path, work: Path, args, label: str = "") -> dict:
     review_md = write_review_md(
         work, str(video), meta, fps_used, frames, segments, cuts, kept, dups,
         alerts, paths, sheets, notes)
+    meta = dict(meta)
+    meta["trim_offset"] = trim_offset
     data = {
         "video": str(video), "meta": meta, "fps_analyzed": fps_used,
         "frames_analyzed": len(frames), "segments": segments, "cuts": cuts,
@@ -766,10 +769,26 @@ def review_one(video: Path, work: Path, args, label: str = "") -> dict:
     return data
 
 
-def seg_rep_hash(review: dict, seg: dict) -> int | None:
+def seg_rep_frame(review: dict, seg: dict) -> dict | None:
+    """The single representative frame for a segment: nearest kept frame to
+    the midpoint (falling back to analyzed frames). Display AND similarity
+    both use this frame so a pair can never show one image and score another."""
     mid = (seg["t0"] + seg["t1"]) / 2
-    f = min(review["frames"], key=lambda r: abs(r["t"] - mid), default=None)
-    return f["hash"] if f else None
+    pool = review["kept"] or review["frames"]
+    return min(pool, key=lambda r: abs(r["t"] - mid), default=None)
+
+
+def seg_rep_hash(review: dict, seg: dict) -> int | None:
+    f = seg_rep_frame(review, seg)
+    if not f:
+        return None
+    if "hash" in f:
+        return f["hash"]
+    n = f.get("n")
+    if n is not None and 0 <= n < len(review["frames"]):
+        return review["frames"][n]["hash"]
+    fr = min(review["frames"], key=lambda r: abs(r["t"] - f["t"]), default=None)
+    return fr["hash"] if fr else None
 
 
 def _frames_in_seg(review: dict, seg: dict) -> list[dict]:
@@ -881,11 +900,12 @@ def compare_reviews(a: dict, b: dict, work: Path, mode: str = "auto",
         def rep(review, seg, prefix):
             if not seg:
                 return
-            mid = (seg["t0"] + seg["t1"]) / 2
-            k = min(review["kept"], key=lambda r: abs(r["t"] - mid), default=None)
+            k = seg_rep_frame(review, seg)
+            off = review["meta"].get("trim_offset", 0.0)
             if k:
-                pair[prefix + "_path"] = k["path"]
+                pair[prefix + "_path"] = k.get("path")
                 pair[prefix + "_t"] = k["t"]
+                pair[prefix + "_t_src"] = round(k["t"] + off, 3)
             pair[prefix + "_seg"] = seg["id"]
             pair[prefix + "_class"] = seg["class"]
             pair[prefix + "_dur"] = seg["duration"]
@@ -913,8 +933,13 @@ def compare_reviews(a: dict, b: dict, work: Path, mode: str = "auto",
         "Similarity is a global perceptual hash of representative frames: a "
         "coarse appearance check between aligned actions, never proof of "
         "equivalence or quality. Judge differences from the sheets.", "",
-        "| pair | ref seg | cand seg | ref class | cand class | similarity | dur diff |",
-        "|------|---------|----------|-----------|------------|------------|----------|",
+        "Score meaning: the similarity/verdict measures SCENE-LEVEL perceptual "
+        "similarity sustained across the segment, not frame or pixel "
+        "equivalence; a same-scene pair can still contain regressions, which "
+        "is what the sheets are for. `t src` columns map each representative "
+        "frame back to original source seconds when a side was trimmed.", "",
+        "| pair | ref seg | cand seg | ref class | cand class | similarity | ref t src | cand t src | dur diff |",
+        "|------|---------|----------|-----------|------------|------------|-----------|------------|----------|",
     ]
     if rejected:
         lines += ["", "### Rejected candidate pairs (failed temporal-consistency check)",
@@ -932,10 +957,12 @@ def compare_reviews(a: dict, b: dict, work: Path, mode: str = "auto",
         lines.append("")
     for p in pairs:
         sim = f"{p['similarity'] * 100:.0f}%" if p.get("similarity") is not None else "-"
+        ats = f"{p['a_t_src']:.2f}" if p.get("a_t_src") is not None else "-"
+        bts = f"{p['b_t_src']:.2f}" if p.get("b_t_src") is not None else "-"
         lines.append(
             f"| {p['pair']} | {p.get('a_seg', '-')} | {p.get('b_seg', '-')} | "
             f"{p.get('a_class', '-')} | {p.get('b_class', '-')} | {sim} | "
-            f"{p.get('dur_delta', 0):+.2f}s |")
+            f"{ats} | {bts} | {p.get('dur_delta', 0):+.2f}s |")
     for s in sheets:
         lines.append(f"- sheet: {s['path']}")
     md.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1008,7 +1035,8 @@ def main() -> int:
         cand_start = parse_time(args.cand_start) if args.compare else None
         cand_end = parse_time(args.cand_end) if args.compare else None
         vid_a = trim_video(source, ref_start, ref_end, work / "ref_trim.mp4")
-        a = review_one(vid_a, work / "a" if args.compare else work, args)
+        a = review_one(vid_a, work / "a" if args.compare else work, args,
+                       trim_offset=ref_start or 0.0)
         result = {"status": "ready", "workdir": str(work),
                   "review_md": a["review_md"], "timeline": a["timeline"],
                   "sheets": [s["path"] for s in a["sheets"]],
@@ -1021,7 +1049,8 @@ def main() -> int:
             if not other.exists():
                 raise RuntimeError(f"compare video not found: {other}")
             other = trim_video(other, cand_start, cand_end, work / "cand_trim.mp4")
-            b = review_one(other, work / "b", args)
+            b = review_one(other, work / "b", args,
+                           trim_offset=cand_start or 0.0)
             anchors = []
             if args.anchors:
                 for tok in args.anchors.split(","):
