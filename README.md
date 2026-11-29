@@ -118,6 +118,16 @@ Two modes: **evidence** (default) answers questions about what happens; **editor
 
 See [`video-watch/SKILL.md`](./video-watch/SKILL.md).
 
+### `video-review`
+
+**Adaptive motion-aware video QA: every frame measured, motion decides what you inspect.**
+
+Video Review analyzes every sampled frame by code, splits the video into holds, moves and cuts, and keeps a motion-proportional set of frames - one for a static hold, many for heavy motion. Near-duplicates are dropped but recorded with their covered time ranges. Region alerts catch small localized changes (a blinking control, a creeping element) inside static scenes, with zoomed crops. Outputs: a one-image motion timeline, timestamped contact sheets, motion-path overlays, an honest coverage report, and `--compare` side-by-side reference-vs-candidate sheets aligned by segment order. Any exact original frame stays one `--frame-at` command away.
+
+Use it for demo QA, UI animation checks, re-render regressions and hunting defects that live for a few frames. For question answering, transcripts and pacing analysis, use `video-watch`.
+
+See [`video-review/SKILL.md`](./video-review/SKILL.md).
+
 ### `test-velocity`
 
 **Evidence-driven acceleration of software test feedback without sacrificing correctness.**
