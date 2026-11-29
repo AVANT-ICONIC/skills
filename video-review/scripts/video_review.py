@@ -145,7 +145,7 @@ def analyze_frames(video: Path, work: Path, sample_fps: float, max_analyzed: int
     fps = sample_fps
     if fps <= 0:
         fps = native_fps if native_fps > 0 else 30.0
-    if duration > 0 and fps * duration > max_analyzed:
+    if max_analyzed > 0 and duration > 0 and fps * duration > max_analyzed:
         fps = max_analyzed / duration
         note = (f"native sampling would exceed --max-analyzed ({max_analyzed}); "
                 f"analysis throttled to {fps:.2f} fps")
@@ -161,19 +161,75 @@ def analyze_frames(video: Path, work: Path, sample_fps: float, max_analyzed: int
     frame_bytes = METRIC_W * mh
 
     err_path = work / "analyze_showinfo.log"
+    frames: list[dict] = []
     with open(err_path, "w") as errf:
         proc = subprocess.Popen([
             "ffmpeg", "-hide_banner", "-i", str(video),
             "-vf", f"{vf_fps}showinfo,scale={METRIC_W}:{mh},format=gray",
             "-f", "rawvideo", "-pix_fmt", "gray", "-",
         ], stdout=subprocess.PIPE, stderr=errf)
-        raw = b""
         assert proc.stdout is not None
+
+        def read_exact(n: int) -> bytes:
+            buf = b""
+            while len(buf) < n:
+                chunk = proc.stdout.read(n - len(buf))
+                if not chunk:
+                    break
+                buf += chunk
+            return buf
+
+        # stream frame by frame: memory stays flat even for exhaustive
+        # analysis of long videos (--max-analyzed 0)
+        prev = None
+        anchor = None  # first frame after the last hard cut: catches slow drift
+        i = 0
         while True:
-            chunk = proc.stdout.read(1 << 20)
-            if not chunk:
+            buf = read_exact(frame_bytes)
+            if len(buf) < frame_bytes:
                 break
-            raw += chunk
+            img = Image.frombytes("L", (METRIC_W, mh), buf)
+            if prev is None:
+                score = 0.0
+                cells = bytes(GRID_COLS * GRID_ROWS)
+                cx = cy = -1.0
+            else:
+                diff = ImageChops.difference(img, prev)
+                hist = diff.histogram()
+                total = sum(hist)
+                mean_abs = sum(v * c for v, c in enumerate(hist)) / total if total else 0.0
+                hot = sum(hist[25:])  # pixels that clearly changed
+                frac_hot = hot / total if total else 0.0
+                # combined score: mean diff + changed-area term, so a small but
+                # real moving object does not read as a static frame
+                score = mean_abs + 25.0 * frac_hot
+                grid = diff.resize((GRID_COLS, GRID_ROWS))
+                cells = bytes(grid.getdata())
+                wsum = sum(cells)
+                if wsum > 0:
+                    cx = sum((idx % GRID_COLS) * v for idx, v in enumerate(cells)) / wsum
+                    cy = sum((idx // GRID_COLS) * v for idx, v in enumerate(cells)) / wsum
+                else:
+                    cx = cy = -1.0
+            if score >= THRESH_CUT or anchor is None:
+                anchor = img
+            if anchor is not None and anchor is not img:
+                ddiff = ImageChops.difference(img, anchor)
+                cells_a = bytes(ddiff.resize((GRID_COLS, GRID_ROWS)).getdata())
+            else:
+                cells_a = bytes(GRID_COLS * GRID_ROWS)
+            frames.append({
+                "n": i,
+                "t": 0.0,  # fixed up from showinfo after the pass
+                "score": round(score, 3),
+                "cells": cells,
+                "cells_a": cells_a,
+                "hash": ahash(img),
+                "cx": round(cx, 2),
+                "cy": round(cy, 2),
+            })
+            prev = img
+            i += 1
         proc.wait()
     if proc.returncode != 0:
         tail = err_path.read_text(errors="ignore")[-800:]
@@ -188,59 +244,13 @@ def analyze_frames(video: Path, work: Path, sample_fps: float, max_analyzed: int
                 pts.append(float(m.group(1)))
             except ValueError:
                 pass
-
-    n_frames = len(raw) // frame_bytes
+    n_frames = len(frames)
     if n_frames == 0:
         raise RuntimeError("analysis pass decoded zero frames")
     if len(pts) < n_frames:  # fallback: uniform timing
-        pts.extend([(i + 0.5) / fps for i in range(len(pts), n_frames)])
-
-    frames: list[dict] = []
-    prev = None
-    anchor = None  # first frame after the last hard cut: catches slow drift
-    for i in range(n_frames):
-        buf = raw[i * frame_bytes:(i + 1) * frame_bytes]
-        img = Image.frombytes("L", (METRIC_W, mh), buf)
-        if prev is None:
-            score = 0.0
-            cells = bytes(GRID_COLS * GRID_ROWS)
-            cx = cy = -1.0
-        else:
-            diff = ImageChops.difference(img, prev)
-            hist = diff.histogram()
-            total = sum(hist)
-            mean_abs = sum(v * c for v, c in enumerate(hist)) / total if total else 0.0
-            hot = sum(hist[25:])  # pixels that clearly changed
-            frac_hot = hot / total if total else 0.0
-            # combined score: mean diff + changed-area term, so a small but
-            # real moving object does not read as a static frame
-            score = mean_abs + 25.0 * frac_hot
-            grid = diff.resize((GRID_COLS, GRID_ROWS))
-            cells = bytes(grid.getdata())
-            wsum = sum(cells)
-            if wsum > 0:
-                cx = sum((idx % GRID_COLS) * v for idx, v in enumerate(cells)) / wsum
-                cy = sum((idx // GRID_COLS) * v for idx, v in enumerate(cells)) / wsum
-            else:
-                cx = cy = -1.0
-        if score >= THRESH_CUT or anchor is None:
-            anchor = img
-        if anchor is not None and anchor is not img:
-            ddiff = ImageChops.difference(img, anchor)
-            cells_a = bytes(ddiff.resize((GRID_COLS, GRID_ROWS)).getdata())
-        else:
-            cells_a = bytes(GRID_COLS * GRID_ROWS)
-        frames.append({
-            "n": i,
-            "t": round(pts[i], 3),
-            "score": round(score, 3),
-            "cells": cells,
-            "cells_a": cells_a,
-            "hash": ahash(img),
-            "cx": round(cx, 2),
-            "cy": round(cy, 2),
-        })
-        prev = img
+        pts.extend([(j + 0.5) / fps for j in range(len(pts), n_frames)])
+    for j, f in enumerate(frames):
+        f["t"] = round(pts[j], 3)
     return frames, fps, note
 
 
@@ -373,6 +383,20 @@ def select_frames(frames: list[dict], segments: list[dict], cuts: list[dict],
         if len(kept) <= max_kept or scale < 0.2:
             break
         scale *= 0.8
+    # short anomalies: a frame whose motion is a strong local outlier is
+    # always kept, even outside segment quotas (brief flashes, glitches)
+    scores = [f["score"] for f in frames]
+    half = 15
+    for i, f in enumerate(frames):
+        if f["score"] >= THRESH_CUT or f["score"] < THRESH_LOW:
+            continue
+        lo, hi = max(0, i - half), min(len(frames), i + half + 1)
+        neighborhood = sorted(scores[lo:hi])
+        med = neighborhood[len(neighborhood) // 2]
+        if f["score"] > max(THRESH_LOW, 5.0 * med, med + 3.0):
+            kept.setdefault(f["n"], {"n": f["n"], "segment": None,
+                                     "reason": "spike"})
+
     out = []
     for n in sorted(kept):
         f = frames[n] if n < len(frames) else None
@@ -670,6 +694,22 @@ def write_review_md(work: Path, source: str, meta: dict, fps_used: float,
     return md
 
 
+def trim_video(video: Path, start: float | None, end: float | None, out: Path) -> Path:
+    """Re-encode a time range (frame-accurate) for per-side intro exclusion."""
+    if start is None and end is None:
+        return video
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+    if start:
+        cmd += ["-ss", f"{start:.3f}"]
+    cmd += ["-i", str(video)]
+    if end:
+        cmd += ["-t", f"{max(0.1, end - (start or 0.0)):.3f}"]
+    cmd += ["-map", "0:v:0", "-c:v", "libx264", "-preset", "veryfast",
+            "-crf", "20", "-pix_fmt", "yuv420p", str(out)]
+    run(cmd)
+    return out
+
+
 # --- orchestration ----------------------------------------------------------
 
 def review_one(video: Path, work: Path, args, label: str = "") -> dict:
@@ -718,21 +758,82 @@ def review_one(video: Path, work: Path, args, label: str = "") -> dict:
         "frames_analyzed": len(frames), "segments": segments, "cuts": cuts,
         "kept": kept, "duplicates": dups, "alerts": alerts, "paths": paths,
         "sheets": sheets, "timeline": timeline, "review_md": str(review_md),
-        "notes": notes,
+        "notes": notes, "frames": frames,
     }
     (work / "review.json").write_text(json.dumps(
-        data, indent=2, default=str), encoding="utf-8")
+        {k: v for k, v in data.items() if k != "frames"},
+        indent=2, default=str), encoding="utf-8")
     return data
 
 
-def compare_reviews(a: dict, b: dict, work: Path) -> dict:
-    """Align reference (a) and candidate (b) by segment order."""
-    import vr_render
+def seg_rep_hash(review: dict, seg: dict) -> int | None:
+    mid = (seg["t0"] + seg["t1"]) / 2
+    f = min(review["frames"], key=lambda r: abs(r["t"] - mid), default=None)
+    return f["hash"] if f else None
+
+
+def align_segments(a: dict, b: dict, mode: str,
+                   anchors: list[tuple[int, int]]) -> list[tuple]:
+    """Pair segments across videos. Returns list of (seg_a|None, seg_b|None).
+
+    auto: greedy best-match by representative-frame perceptual similarity
+    (>= 0.55), honouring forced anchors; unmatched segments stay explicit.
+    order: legacy index pairing.
+    """
     seg_a, seg_b = a["segments"], b["segments"]
+    if mode == "order":
+        pairs = [(seg_a[i] if i < len(seg_a) else None,
+                  seg_b[i] if i < len(seg_b) else None)
+                 for i in range(max(len(seg_a), len(seg_b)))]
+        return pairs
+    ha = {s["id"]: seg_rep_hash(a, s) for s in seg_a}
+    hb = {s["id"]: seg_rep_hash(b, s) for s in seg_b}
+    used_a, used_b, chosen = set(), set(), []
+    for aid, bid in anchors:
+        sa = next((s for s in seg_a if s["id"] == aid), None)
+        sb = next((s for s in seg_b if s["id"] == bid), None)
+        if sa and sb:
+            chosen.append((sa, sb))
+            used_a.add(aid)
+            used_b.add(bid)
+    sims = []
+    for sa in seg_a:
+        if sa["id"] in used_a:
+            continue
+        for sb in seg_b:
+            if sb["id"] in used_b:
+                continue
+            if ha[sa["id"]] is None or hb[sb["id"]] is None:
+                continue
+            sim = 1 - hamming(ha[sa["id"]], hb[sb["id"]]) / 256
+            sims.append((sim, sa, sb))
+    for sim, sa, sb in sorted(sims, key=lambda x: -x[0]):
+        if sim < 0.55:
+            break
+        if sa["id"] in used_a or sb["id"] in used_b:
+            continue
+        chosen.append((sa, sb, sim))
+        used_a.add(sa["id"])
+        used_b.add(sb["id"])
+    # normalize anchor tuples to 3 fields
+    norm = [(sa, sb, None) if len(t) == 2 else t for t in chosen]
+    pairs = sorted(norm, key=lambda t: t[0]["id"])
+    for sa in seg_a:
+        if sa["id"] not in used_a:
+            pairs.append((sa, None, None))
+    for sb in seg_b:
+        if sb["id"] not in used_b:
+            pairs.append((None, sb, None))
+    return pairs
+
+
+def compare_reviews(a: dict, b: dict, work: Path, mode: str = "auto",
+                    anchors: list[tuple[int, int]] | None = None) -> dict:
+    """Align reference (a) and candidate (b) by content or given anchors."""
+    import vr_render
+    aligned = align_segments(a, b, mode, anchors or [])
     pairs = []
-    for i in range(max(len(seg_a), len(seg_b))):
-        sa = seg_a[i] if i < len(seg_a) else None
-        sb = seg_b[i] if i < len(seg_b) else None
+    for i, (sa, sb, _forced_sim) in enumerate(aligned):
         pair = {"pair": i + 1}
 
         def rep(review, seg, prefix):
@@ -750,16 +851,9 @@ def compare_reviews(a: dict, b: dict, work: Path) -> dict:
         rep(a, sa, "a")
         rep(b, sb, "b")
         if sa and sb:
-            # aHash similarity between representative frames
-            ha = hb = None
-            for fr in a.get("_frames", []):
-                if abs(fr["t"] - pair.get("a_t", -1)) < 0.05:
-                    ha = fr["hash"]
-            for fr in b.get("_frames", []):
-                if abs(fr["t"] - pair.get("b_t", -1)) < 0.05:
-                    hb = fr["hash"]
-            if ha is not None and hb is not None:
-                pair["similarity"] = round(1 - hamming(ha, hb) / 256, 3)
+            ha, hb2 = seg_rep_hash(a, sa), seg_rep_hash(b, sb)
+            if ha is not None and hb2 is not None:
+                pair["similarity"] = round(1 - hamming(ha, hb2) / 256, 3)
             else:
                 pair["similarity"] = None
             pair["dur_delta"] = round(sb["duration"] - sa["duration"], 3)
@@ -769,11 +863,14 @@ def compare_reviews(a: dict, b: dict, work: Path) -> dict:
     md = work / "compare.md"
     lines = [
         "# Video Review - reference vs candidate", "",
-        f"- Reference: {a['video']} ({len(seg_a)} segments)",
-        f"- Candidate: {b['video']} ({len(seg_b)} segments)",
-        "- Aligned by segment order (action 1 with action 1, ...). "
-        "Similarity is global aHash of representative frames: a coarse "
-        "appearance check, not proof of equivalence. Inspect the sheets.", "",
+        f"- Reference: {a['video']} ({len(a['segments'])} segments)",
+        f"- Candidate: {b['video']} ({len(b['segments'])} segments)",
+        f"- Alignment: {mode}"
+        + (" (forced anchors honored)" if anchors else "")
+        + ". Unmatched segments are listed with a dash. "
+        "Similarity is a global perceptual hash of representative frames: a "
+        "coarse appearance check between aligned actions, never proof of "
+        "equivalence or quality. Judge differences from the sheets.", "",
         "| pair | ref seg | cand seg | ref class | cand class | similarity | dur diff |",
         "|------|---------|----------|-----------|------------|------------|----------|",
     ]
@@ -794,15 +891,26 @@ def main() -> int:
         description="Adaptive motion-aware video review prep")
     ap.add_argument("source", help="Local video path")
     ap.add_argument("--compare", default=None,
-                    help="Second video; aligned against SOURCE by segment order "
-                         "(SOURCE is the reference)")
+                    help="Second video; aligned against SOURCE (the reference)")
+    ap.add_argument("--align", choices=["auto", "order"], default="auto",
+                    help="auto: match segments by representative-frame "
+                         "similarity (default). order: legacy index pairing")
+    ap.add_argument("--anchors", default=None,
+                    help="Forced action alignment as 'a1:b1,a2:b2' segment IDs")
+    ap.add_argument("--ref-start", default=None)
+    ap.add_argument("--ref-end", default=None)
+    ap.add_argument("--cand-start", default=None)
+    ap.add_argument("--cand-end", default=None,
+                    help="Trim each side before analysis (SS/MM:SS/HH:MM:SS), "
+                         "e.g. to exclude an intro one video lacks")
     ap.add_argument("--out-dir", default=None,
                     help="Output directory (default: temp dir per run)")
     ap.add_argument("--analyze-fps", type=float, default=0.0,
                     help="Sampling rate for analysis; 0 = every native frame")
     ap.add_argument("--max-analyzed", type=int, default=DEFAULT_MAX_ANALYZED,
                     help="Safety cap on analyzed frames; sampling throttles "
-                         "down past this and says so")
+                         "down past this and says so. 0 = exhaustive, every "
+                         "native frame regardless of length")
     ap.add_argument("--max-frames", type=int, default=DEFAULT_MAX_KEPT,
                     help="Budget of frames kept for visual inspection")
     ap.add_argument("--frame-width", type=int, default=0,
@@ -838,7 +946,12 @@ def main() -> int:
     work = (Path(args.out_dir).expanduser().resolve() if args.out_dir
             else Path(tempfile.mkdtemp(prefix="video-review-")))
     try:
-        a = review_one(source, work / "a" if args.compare else work, args)
+        ref_start = parse_time(args.ref_start) if args.compare else None
+        ref_end = parse_time(args.ref_end) if args.compare else None
+        cand_start = parse_time(args.cand_start) if args.compare else None
+        cand_end = parse_time(args.cand_end) if args.compare else None
+        vid_a = trim_video(source, ref_start, ref_end, work / "ref_trim.mp4")
+        a = review_one(vid_a, work / "a" if args.compare else work, args)
         result = {"status": "ready", "workdir": str(work),
                   "review_md": a["review_md"], "timeline": a["timeline"],
                   "sheets": [s["path"] for s in a["sheets"]],
@@ -850,18 +963,15 @@ def main() -> int:
             other = Path(args.compare).expanduser().resolve()
             if not other.exists():
                 raise RuntimeError(f"compare video not found: {other}")
+            other = trim_video(other, cand_start, cand_end, work / "cand_trim.mp4")
             b = review_one(other, work / "b", args)
-            # keep per-frame hashes available for similarity
-            frames_a, _, _ = analyze_frames(source, work / "a", args.analyze_fps,
-                                            args.max_analyzed,
-                                            a["meta"]["duration_seconds"],
-                                            a["meta"]["fps"])
-            frames_b, _, _ = analyze_frames(other, work / "b", args.analyze_fps,
-                                            args.max_analyzed,
-                                            b["meta"]["duration_seconds"],
-                                            b["meta"]["fps"])
-            a["_frames"], b["_frames"] = frames_a, frames_b
-            cmp_result = compare_reviews(a, b, work)
+            anchors = []
+            if args.anchors:
+                for tok in args.anchors.split(","):
+                    x, y = tok.split(":")
+                    anchors.append((int(x), int(y)))
+            cmp_result = compare_reviews(a, b, work, mode=args.align,
+                                         anchors=anchors)
             result["compare"] = {
                 "pairs": len(cmp_result["pairs"]),
                 "sheets": [s["path"] for s in cmp_result["sheets"]],
