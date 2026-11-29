@@ -213,7 +213,9 @@ def build_compare_sheets(pairs, out_dir: Path, thumb_w: int = 384,
                             fill=(230, 140, 140), font=font)
             line1 = (f"pair {pair['pair']}  ref seg {pair.get('a_seg') or '-'}  "
                      f"cand seg {pair.get('b_seg') or '-'}  "
-                     f"similarity {pair.get('similarity', 0) * 100:.0f}%")
+                     f"similarity "
+                     + (f"{pair['similarity'] * 100:.0f}%"
+                        if pair.get('similarity') is not None else "n/a"))
             line2 = (f"ref {fmt_time(pair.get('a_t', 0))} ({pair.get('a_class', '-')})  |  "
                      f"cand {fmt_time(pair.get('b_t', 0))} ({pair.get('b_class', '-')})  |  "
                      f"dur diff {pair.get('dur_delta', 0):+.2f}s")

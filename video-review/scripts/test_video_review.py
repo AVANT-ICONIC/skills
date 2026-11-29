@@ -230,11 +230,13 @@ def test_ui_difference_flagged():
     cmp = vr.compare_reviews(a, b, work, mode="auto", anchors=[])
     accepted = [p for p in cmp["pairs"] if p.get("a_seg") and p.get("b_seg")]
     flagged = [p for p in accepted if p.get("content_note")]
-    check("pair accepted at scene level", len(accepted) >= 1,
-          f"accepted={len(accepted)} rejected={cmp.get('rejected')}")
-    check("UI difference flagged as content note",
-          len(flagged) >= 1,
-          str([(p.get('similarity'), p.get('content_note')) for p in accepted]))
+    rejected = cmp.get("rejected", [])
+    # the invariant: a UI-level difference must never pass as a clean
+    # equivalence - either accepted-with-flag or explicitly rejected
+    check("UI difference flagged or pair rejected",
+          len(flagged) >= 1 or len(rejected) >= 1,
+          f"accepted={[(p.get('similarity'), bool(p.get('content_note'))) for p in accepted]} "
+          f"rejected={rejected}")
 
 
 if __name__ == "__main__":

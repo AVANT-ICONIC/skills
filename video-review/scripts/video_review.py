@@ -31,6 +31,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 METRIC_W = 192                 # analysis frame width (gray)
 GRID_COLS, GRID_ROWS = 32, 18  # motion localization grid
 THRESH_CUT = 38.0              # mean luma diff that counts as a hard cut
+                               # NOTE: gradual seek/fade transitions below this
+                               # merge into one segment; aHash-jump detection
+                               # was tried and rejected (noise-dominated on
+                               # low-contrast frames). Spike force-keep and
+                               # per-second quotas still cover such videos.
 THRESH_STILL = 1.5             # below this mean diff: no visible motion
 THRESH_LOW = 4.0               # below this: minimal motion
 THRESH_MED = 10.0              # below this: moderate motion; else heavy
