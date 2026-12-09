@@ -26,6 +26,12 @@ Use for moving mechanical explainers, cutaways, interactive machines, simulation
 6. All generated studies and compatibility outputs are **review previews** with mandatory releaseReady=false. Hardware GPU, certified mechanics and OS-level isolation remain unverified. No automatic deployment or publication.
 7. Motion OS, ICONICUT, Blender, a Claude-specific command and paid providers are never mandatory for the standalone skill.
 
+## Compiler consolidation: first nonbreaking phase
+
+The canonical source-compilation frontend is [`scripts/compile-study.mjs`](scripts/compile-study.mjs). It selects exactly one reviewed backend from `avant.mechanism-request/1` or `avant.rigid-scene/1`, while retaining both legacy CLIs, output layouts, package schema versions, reviewed templates and film behavior. Shared source validation records *links*, never independently validated technical contents. Atomic staging rejects overwrites and self-source writes.
+
+See the [phase-1 compatibility contract](docs/compiler-consolidation-phase1.md). The five-fixture golden-output parity gate runs against frozen PR #32; do not claim a compiler migration passed without the exact CI receipt. Future template/manifest cutovers need separate acceptance and rollback. This milestone does not change any physical certification or execution-sandbox limit.
+
 ## Existing implementation: package a vetted example
 
 The upstream has separate live runLive() and film window.SIM.render(t) paths. The Stage 0 CI benchmark under .github/benchmarks/mechanism-studio/ builds both V8 and Cessna pages, probes seek/interaction and creates short FFmpeg videos from the pinned tree.
@@ -67,6 +73,10 @@ Read [runtime and package details](README.md) and the pending technical design i
 ## Rigid-body pose consistency (audit-only)
 
 The [generic SE(2) rigid-body solver](docs/rigid-pose-core-v1.md) evaluates reviewed revolute joints, fixed-reference prismatic guides, whole-body translations and orientations, and explicitly seeded assembly branches. It independently checks 3D viewer model poses but **does not replace** the production render solver. A release-preview package requires the measured rigid-pose proof for graph-driven machines. Geneva's intermittent joint remains out of scope. No global branch completeness, collision, force, arbitrary external script or hardware certification is implied.
+
+## Compiler consolidation, phase 2
+
+The [canonical renderer](templates/rigid-scene/README.md) is now the single checked-in source owner for generic SE(2) viewer modules. Legacy renderer files are Git symlinks, required to resolve exactly to canonical regular files before compilation. Both rigid-scene CLIs and both package formats are preserved. Refer to [the frozen five-fixture compatibility contract](docs/compiler-consolidation-phase2.md) before editing any template, source validator or package verifier.
 
 ## Generic planar constraints (audit-only prototype)
 

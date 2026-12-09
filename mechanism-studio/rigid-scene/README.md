@@ -1,5 +1,8 @@
 # Data-driven rigid joint scene (experimental)
 
+**Template ownership:** the five renderer files in this directory are backward-compatible **Git symlinks** to [the canonical trusted generic template](../templates/rigid-scene/README.md). The two original CLI entrypoints, generated scene bytes and viewer/package interfaces remain unchanged. [Phase-2 compatibility and rollback](../docs/compiler-consolidation-phase2.md).
+
+
 The example `scene.json` describes a **dual-actuator five-bar linkage** using five rigid bodies, five revolute joints, two prescribed motor motions and two explicit assembly seeds. The generic runtime `scene-core.mjs` feeds this graph into the canonical **SE(2) rigid-pose numerical solver**. Neither the renderer nor the runtime contains a five-bar-specific position formula. The same scene model also supports other bounded rigid-joint configurations, subject to successful numerical closure.
 
 **Run local checks:** `node --test mechanism-studio/rigid-scene/*.test.mjs`.
@@ -21,3 +24,7 @@ See [the compiler consolidation proposal](../docs/rigid-scene-compiler-consolida
 ### Optional scene-owned framing
 
 The generic renderer accepts bounded `world.boardHeightMm` and `world.cameraDistanceFactor` fields. Both affect presentation only; they cannot change kinematic equations or branch selection. The slider uses a shallow mounting bed while the five-bar keeps its reviewed defaults. Invalid values are rejected before browser execution.
+
+## Compiler consolidation phase 1
+
+This old two-argument CLI is retained as a compatibility shim. The new [canonical study compiler](../docs/compiler-consolidation-phase1.md) accepts both source-backed machine requests and bounded rigid-body scenes, while preserving the old file bytes, runtime, and `avant.rigid-scene-package/1` manifest. The build still copies the exact reviewed renderer; all reference URLs are link-only and remain `contentChecked=false`.
