@@ -65,7 +65,7 @@ See [`game-studio/SKILL.md`](./game-studio/SKILL.md).
 
 **Source-backed geometry and visual QA (experimental alpha).**
 
-Geometric Design covers monochrome symbol construction, nested layout regions, standalone geometry auditing, responsive UI tokens and design grammar. It ships a self-contained offline Node 22+ engine; a browser or renderer is optional and no paid service or API key is needed. Limits: a bounded SVG subset (no general curved Booleans or alpha-transparent counters) and no accessibility certification.
+Geometric Design calculates and verifies golden-ratio arc paths (every radius on one ladder, every join tangent) and covers monochrome symbol construction, nested layout regions, standalone geometry auditing, responsive UI tokens and design grammar. It ships a self-contained offline Node 22+ engine; a browser or renderer is optional and no paid service or API key is needed. Limits: a bounded SVG subset (no general curved Booleans or alpha-transparent counters) and no accessibility certification.
 
 See [`geometric-design/SKILL.md`](./geometric-design/SKILL.md).
 
