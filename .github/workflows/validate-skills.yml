@@ -81,6 +81,8 @@ jobs:
           python3 -m pip install Pillow==11.3.0
       - name: Test video frame extraction and captions
         run: python3 -m unittest discover -s video-watch/scripts -p 'test_*.py' -v
+      - name: Test video review harness (exits non-zero on any failure)
+        run: python3 video-review/scripts/test_video_review.py
       - name: Test Futurequake metrics helper
         run: python3 -m unittest discover -s futurequake/scripts -p 'test_*.py' -v
       - name: Test Game Studio canonical coverage and packaging

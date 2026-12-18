@@ -180,6 +180,20 @@ skills/
 
 Each skill is self-contained. The root stays deliberately small as the collection grows.
 
+## Requirements
+
+Most skills are plain Markdown and need nothing installed. The helper scripts need the following.
+
+| Skill | Needs | Optional |
+| --- | --- | --- |
+| `video-watch` | `ffmpeg` and `ffprobe` on `PATH` (frame extraction; ffmpeg 5.1+ for `-fps_mode`), Python 3 with Pillow for contact sheets (`python3 -m pip install Pillow`) | `yt-dlp` for URL sources; Whisper for editor-mode transcripts when a video has no captions: a `GROQ_API_KEY` or `OPENAI_API_KEY`, or a local `whisper` CLI |
+| `video-review` | `ffmpeg` and `ffprobe` on `PATH`, Python 3 | none |
+| `gauntlet-loop` | Python 3 for the evidence validator and aggregate checks | Playwright for Python with Chromium, for the browser probe: `python3 -m pip install playwright` then `python3 -m playwright install chromium`. Without it the browser probe test is skipped |
+| `geometric-design` | Node.js 22 (tools and tests use `node --test`) | none |
+| `futurequake`, `game-studio`, `anti-sloprush`, `architecture-guard` | Python 3 (standard library) or Node 22 for their helper tests | none |
+
+Install ffmpeg with `brew install ffmpeg` on macOS, or `sudo apt-get install ffmpeg` on Debian and Ubuntu.
+
 ## Install
 
 Agent Skills use a directory containing a `SKILL.md` file with YAML frontmatter. The format is portable by design.
@@ -190,7 +204,14 @@ Agent Skills use a directory containing a `SKILL.md` file with YAML frontmatter.
 git clone https://github.com/AVANT-ICONIC/skills.git
 ```
 
-Then copy or symlink the skill folder into the skills directory used by your agent.
+Then copy or symlink the skill folder into the skills directory used by your agent. Example for one project, with Claude Code:
+
+```bash
+mkdir -p .claude/skills
+cp -R skills/video-watch .claude/skills/
+```
+
+Use a symlink instead to keep the copy updated from a clone: `ln -s "$PWD/skills/video-watch" .claude/skills/video-watch`. For a user-wide install, use `~/.claude/skills/` in place of `.claude/skills/`.
 
 Common project-local locations include:
 
@@ -290,7 +311,9 @@ The repository follows the open Agent Skills convention: each skill is a folder 
 
 ## Status
 
-The collection currently includes thirteen skills: `anti-sloprush`, `architecture-guard`, `futurequake`, `game-studio`, `gauntlet-loop`, `geometric-design`, `intent-mode`, `logo-design-judgment`, `openspec-workflow`, `seo-aiseo`, `test-velocity`, `video-watch`, and `visual-output`.
+The collection currently includes fifteen skills: `anti-sloprush`, `architecture-guard`, `futurequake`, `game-studio`, `gauntlet-loop`, `geometric-design` (experimental alpha), `intent-mode`, `logo-design-judgment`, `openspec-workflow`, `seo-aiseo`, `test-velocity`, `ui-design`, `video-review`, `video-watch`, `visual-output`.
+
+Version 1.0.0 is the first tagged release.
 
 ## Development
 
@@ -298,6 +321,14 @@ Futurequake includes a bundled metrics helper. Run its tests with:
 
 ```bash
 python -m unittest discover -s futurequake/scripts -p 'test_*.py' -v
+```
+
+The CI workflows run every test. To run the same checks locally, run each file from its own folder, for example:
+
+```bash
+python3 -m unittest discover -s video-watch/scripts -p 'test_*.py'
+python3 video-review/scripts/test_video_review.py
+node --test geometric-design/tests/*.test.mjs
 ```
 
 The metrics helper intentionally uses only the Python standard library and git.
