@@ -207,7 +207,7 @@ def extract_scene_frames(video: Path, out_dir: Path, duration: float, max_frames
     vf = f"select='eq(n\\,0)+gt(scene\\,{SCENE_THRESHOLD})',showinfo,scale={width}:-2"
     p = run([
         "ffmpeg", "-hide_banner", "-loglevel", "info", "-y",
-        "-i", str(video), "-vf", vf, "-vsync", "vfr",
+        "-i", str(video), "-vf", vf, "-fps_mode", "vfr",
         "-frames:v", str(max_frames), "-q:v", "4", pattern,
     ], check=False)
     if p.returncode != 0:
@@ -275,10 +275,11 @@ def extract_hook_frames(video: Path, out_dir: Path, duration: float, width: int,
         "ffmpeg", "-hide_banner", "-loglevel", "info", "-y",
         "-i", str(video), "-t", f"{hook_len:.3f}",
         "-vf", f"select='eq(n\\,0)+gte(t-prev_selected_t\\,{1 / HOOK_FPS})',showinfo,scale={width}:-2",
-        "-vsync", "vfr", "-q:v", "4", pattern,
+        "-fps_mode", "vfr", "-q:v", "4", pattern,
     ], check=False)
     if p.returncode != 0:
-        return []
+        msg = p.stderr.strip().splitlines()[-1:] or [f"exit {p.returncode}"]
+        raise RuntimeError(f"ffmpeg hook-frame extraction failed: {msg[0]}")
     paths = sorted(out_dir.glob("hook_*.jpg"))
     times = parse_showinfo(p.stderr)
     if len(times) < len(paths):

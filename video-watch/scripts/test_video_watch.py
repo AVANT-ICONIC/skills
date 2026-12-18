@@ -39,6 +39,11 @@ class UnitTests(unittest.TestCase):
             frames=v.extract_hook_frames(src,root/'hook',4,160)
             self.assertEqual(len(frames),8)
             self.assertEqual([f['timestamp_seconds'] for f in frames],[i/2 for i in range(8)])
+    def test_hook_extraction_failure_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            with self.assertRaises(RuntimeError):
+                v.extract_hook_frames(root/'missing.mp4',root/'hook',4,160)
     def test_real_local_video_and_focus(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);src=root/'source.mp4'
@@ -54,3 +59,7 @@ class UnitTests(unittest.TestCase):
                     if focus:self.assertTrue(all(1 <= x['timestamp_seconds'] <= 3 for x in m['frames']))
                 finally:
                     import shutil;shutil.rmtree(work)
+
+
+if __name__ == '__main__':
+    unittest.main()
