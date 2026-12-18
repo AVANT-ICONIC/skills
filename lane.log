@@ -1,0 +1,9 @@
+Internal error: {
+  "message": "API error (status 402 Payment Required): Grok Build usage balance exhausted",
+  "http_status": 402
+}
+Error: Internal error: {
+  "message": "API error (status 402 Payment Required): Grok Build usage balance exhausted",
+  "http_status": 402
+}
+lane-steer-supervisor: lane end under /Users/valunex/Desktop/GitHub/agent-runs/night01/projects/skills/gen-skills-video-watch-fps-mode: TERM 3, KILL 1 survivor(s)
