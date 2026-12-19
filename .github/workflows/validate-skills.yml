@@ -80,7 +80,13 @@ jobs:
           sudo apt-get install -y ffmpeg
           python3 -m pip install Pillow==11.3.0
       - name: Test video frame extraction and captions
-        run: python3 -m unittest discover -s video-watch/scripts -p 'test_*.py' -v
+        run: |
+          python3 -m unittest discover -s video-watch/scripts -p 'test_*.py' -v 2>&1 | tee /tmp/unittest-video-watch.log
+          # Check that at least one test ran
+          if ! grep -qE '^Ran [1-9]' /tmp/unittest-video-watch.log; then
+            echo "FAIL: unittest discover ran zero tests" >&2
+            exit 1
+          fi
       - name: Test video review harness (exits non-zero on any failure)
         run: python3 video-review/scripts/test_video_review.py
       - name: Test Futurequake metrics helper
